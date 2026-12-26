@@ -14,5 +14,3 @@ spec:
   selector:
     app: labdemo
   type: ClusterIP
-status:
-  loadBalancer: {}
