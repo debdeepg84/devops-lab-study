@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lab-local-ing
+  namespace: lab-local-dev
+spec:
+  rules:
+  - host: lab.local.server
+    http:
+      paths:
+      - backend:
+          service:
+            name: lab-local-service
+            port:
+              number: 80
+        path: /
+        pathType: Prefix
+status:
+  loadBalancer: {}
