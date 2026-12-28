@@ -1,0 +1,358 @@
+#!/bin/bash
+set -euo pipefail
+
+# Define path to the .env file (parallel to the script)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/.env"
+
+# 1. Load environment variables from .env if it exists
+if [ -f "$ENV_FILE" ]; then
+    echo "Loading environment variables from .env..."
+    set -a
+    # shellcheck source=/dev/null
+    source "$ENV_FILE"
+    set +a
+else
+    echo "Warning: .env file not found at $ENV_FILE. Using defaults."
+fi
+
+# Defaults
+NETWORK_NAME="${NETWORK_NAME:-devops-net}"
+KUBE_CFG="$HOME/minikube/config"
+MINIKUBE_LOG_DIR="$HOME/minikube-logs"
+PROXY_PID_FILE="$MINIKUBE_LOG_DIR/kubectl-proxy.pid"
+DASHBOARD_TIMEOUT_SEC="${DASHBOARD_TIMEOUT_SEC:-120}"
+
+# Ensure host persistence directories exist
+mkdir -p \
+    "$HOME/floci/data" \
+    "$HOME/gitlab/config" "$HOME/gitlab/logs" "$HOME/gitlab/data" \
+    "$HOME/gitlab-runner/config" \
+    "$HOME/jenkins/data" \
+    "$HOME/prometheus/data" "$HOME/prometheus/config" \
+    "$HOME/vault/data" \
+    "$MINIKUBE_LOG_DIR" \
+    "$HOME/minikube"
+
+# Reusable helper to safely clear any stale kubectl proxy or port 8001 listener
+stop_proxy_8001() {
+    if [ -f "$PROXY_PID_FILE" ]; then
+        local tracked_pid
+        tracked_pid="$(cat "$PROXY_PID_FILE")"
+        if [ -n "$tracked_pid" ] && kill -0 "$tracked_pid" 2>/dev/null; then
+            echo "Stopping tracked proxy (PID: $tracked_pid)..."
+            kill "$tracked_pid" 2>/dev/null || true
+            sleep 1
+            if kill -0 "$tracked_pid" 2>/dev/null; then
+                kill -9 "$tracked_pid" 2>/dev/null || true
+            fi
+        fi
+        rm -f "$PROXY_PID_FILE"
+    fi
+
+    local stale_pids=""
+    if command -v fuser >/dev/null 2>&1; then
+        stale_pids="$(fuser 8001/tcp 2>/dev/null || true)"
+    elif command -v ss >/dev/null 2>&1; then
+        stale_pids="$(ss -tlnp 2>/dev/null | grep -E '[:.]8001\b' | grep -oE 'pid=[0-9]+' | cut -d= -f2 || true)"
+    fi
+    stale_pids="${stale_pids} $(pgrep -f 'kubectl.*proxy.*8001' 2>/dev/null || true)"
+
+    for pid in $(echo "$stale_pids" | tr ' ' '\n' | sort -u); do
+        if [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && kill -0 "$pid" 2>/dev/null; then
+            echo "Stopping existing proxy/listener on port 8001 (PID: $pid)..."
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -9 "$pid" 2>/dev/null || true
+            fi
+        fi
+    done
+}
+
+start_network() {
+    echo "Ensuring Docker network '$NETWORK_NAME' exists..."
+    docker network inspect "$NETWORK_NAME" >/dev/null 2>&1 || docker network create "$NETWORK_NAME" >/dev/null
+}
+
+start_floci() {
+    echo "--- Starting Floci Stack (Persistent) ---"
+
+    echo "Starting Floci GCP Mock..."
+    if docker inspect floci-gcp >/dev/null 2>&1; then
+        docker start floci-gcp >/dev/null
+    else
+        docker run -d \
+          --name floci-gcp \
+          --net "$NETWORK_NAME" \
+          -p 4588:4588 \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v "$HOME/floci/data:/app/data" \
+          -e FLOCI_GCP_HOSTNAME=lab.local \
+          -e FLOCI_GCP_BASE_URL=http://lab.local:4588 \
+          floci/floci-gcp:latest >/dev/null
+    fi
+
+    echo "Starting Floci UI (Port 4500)..."
+    if docker inspect floci-gcp-ui >/dev/null 2>&1; then
+        docker start floci-gcp-ui >/dev/null
+    else
+        docker run -d \
+          --name floci-gcp-ui \
+          --net "$NETWORK_NAME" \
+          -p 4500:4500 \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -e FLOCI_GCP_ENDPOINT=http://floci-gcp:4588 \
+          floci/floci-ui:latest >/dev/null
+    fi
+}
+
+start_gitlab() {
+    echo "--- Starting GitLab Stack ---"
+
+    echo "Starting GitLab Server (Port 8087)..."
+    if docker inspect gitlab >/dev/null 2>&1; then
+        docker start gitlab >/dev/null
+    else
+        docker run -d \
+          --hostname lab.local \
+          --net "$NETWORK_NAME" \
+          -p 8087:8087 \
+          --name gitlab \
+          --restart always \
+          -e GITLAB_OMNIBUS_CONFIG="external_url 'http://lab.local:8087'; nginx['listen_port'] = 8087; nginx['listen_https'] = false;" \
+          -v "$HOME/gitlab/config:/etc/gitlab" \
+          -v "$HOME/gitlab/logs:/var/log/gitlab" \
+          -v "$HOME/gitlab/data:/var/opt/gitlab" \
+          gitlab/gitlab-ce:latest >/dev/null
+    fi
+
+    echo "Starting GitLab Runner..."
+    if docker inspect gitlab-runner >/dev/null 2>&1; then
+        docker start gitlab-runner >/dev/null
+    else
+        docker run -d \
+          --name gitlab-runner \
+          --net "$NETWORK_NAME" \
+          --restart always \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          -v "$HOME/gitlab-runner/config:/etc/gitlab-runner" \
+          gitlab/gitlab-runner:latest >/dev/null
+    fi
+}
+
+start_jenkins() {
+    echo "--- Starting Jenkins Stack ---"
+    echo "Starting Jenkins (Port 8989 - avoiding Tomcat 8080)..."
+    if docker inspect jenkins >/dev/null 2>&1; then
+        docker start jenkins >/dev/null
+    else
+        docker run -d \
+          --name jenkins \
+          --net "$NETWORK_NAME" \
+          --restart always \
+          -p 8989:8080 -p 50000:50000 \
+          -v "$HOME/jenkins/data:/var/jenkins_home" \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          jenkins/jenkins:lts >/dev/null
+    fi
+}
+
+start_vault() {
+    echo "--- Starting Vault Stack ---"
+    if [ -z "${VAULT_ROOT_TOKEN:-}" ]; then
+        echo "Error: VAULT_ROOT_TOKEN is not defined in $ENV_FILE!" >&2
+        exit 1
+    fi
+
+    echo "Starting HashiCorp Vault (Port 8200 in dev mode)..."
+    if docker inspect vault >/dev/null 2>&1; then
+        docker start vault >/dev/null
+    else
+        docker run -d \
+          --name vault \
+          --net "$NETWORK_NAME" \
+          --restart always \
+          -p 8200:8200 \
+          -e "VAULT_DEV_ROOT_TOKEN_ID=$VAULT_ROOT_TOKEN" \
+          -e "VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200" \
+          -v "$HOME/vault/data:/vault/file" \
+          hashicorp/vault:latest >/dev/null
+    fi
+}
+
+start_prometheus() {
+    echo "--- Starting Prometheus Stack ---"
+    echo "Starting Prometheus (Port 9999 - avoiding Actuator 9090)..."
+
+    PROM_DIR="$HOME/prometheus"
+    PROM_DATA_DIR="$PROM_DIR/data"
+    PROM_CONFIG_DIR="$PROM_DIR/config"
+
+    mkdir -p "$PROM_DATA_DIR" "$PROM_CONFIG_DIR"
+
+    if [ ! -f "$PROM_CONFIG_DIR/prometheus.yml" ]; then
+        cat <<EOF > "$PROM_CONFIG_DIR/prometheus.yml"
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+EOF
+    fi
+
+    if [ "$(stat -c '%u' "$PROM_DATA_DIR" 2>/dev/null || echo '')" != "65534" ]; then
+        if sudo -n true 2>/dev/null; then
+            sudo chown -R 65534:65534 "$PROM_DATA_DIR"
+        else
+            echo "Note: Run 'sudo chown -R 65534:65534 $PROM_DATA_DIR' if Prometheus logs permission errors."
+        fi
+    fi
+
+    if docker ps -a --format '{{.Names}}' | grep -qx "prometheus"; then
+        if [ "$(docker inspect -f '{{.State.Running}}' prometheus 2>/dev/null)" = "true" ]; then
+            echo "Prometheus container is already running."
+        else
+            echo "Starting existing Prometheus container..."
+            docker start prometheus >/dev/null
+        fi
+    else
+        echo "Creating and starting a new Prometheus container..."
+        docker run -d \
+          --name prometheus \
+          --net "$NETWORK_NAME" \
+          --restart always \
+          -p 9999:9090 \
+          -v "$PROM_CONFIG_DIR/prometheus.yml:/etc/prometheus/prometheus.yml" \
+          -v "$PROM_DATA_DIR:/prometheus" \
+          prom/prometheus:latest >/dev/null
+    fi
+
+    echo "Access Prometheus at: http://localhost:9999"
+}
+
+start_minikube() {
+    echo "--- Starting Minikube Cluster & Dashboard ---"
+    if ! command -v minikube >/dev/null 2>&1; then
+        echo "Error: minikube binary not found on PATH." >&2
+        return 1
+    fi
+
+    export KUBECONFIG="$KUBE_CFG"
+
+    # Preserve existing isolated kubeconfig if non-empty; bootstrap only if missing/empty
+    if [ ! -s "$KUBECONFIG" ]; then
+        if [ -s "$HOME/.kube/config" ]; then
+            cp "$HOME/.kube/config" "$KUBECONFIG"
+        else
+            touch "$KUBECONFIG"
+        fi
+    fi
+
+    # Detach custom bridge network BEFORE minikube start to prevent multi-IP StartHost failure
+    if docker inspect minikube >/dev/null 2>&1; then
+        docker network disconnect "$NETWORK_NAME" minikube >/dev/null 2>&1 || true
+    fi
+
+    # Resume existing cluster if present; start with --driver=docker only when absent
+    if minikube status >/dev/null 2>&1 || docker ps -a --format '{{.Names}}' | grep -qx "minikube"; then
+        if [ "$(docker inspect -f '{{.State.Running}}' minikube 2>/dev/null)" = "true" ] && minikube status >/dev/null 2>&1; then
+            echo "Minikube cluster and container are already running."
+        else
+            echo "Resuming existing Minikube cluster (preserving cluster state, secrets, and PVCs)..."
+            minikube start > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
+            echo "Minikube control-plane resumed!"
+        fi
+    else
+        echo "No existing Minikube cluster found. Creating initial cluster..."
+        minikube start --driver=docker > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
+        echo "Minikube cluster created!"
+    fi
+
+    # Reconnect to shared Docker network only AFTER minikube start succeeds
+    if docker inspect minikube >/dev/null 2>&1 && \
+       ! docker network inspect "$NETWORK_NAME" --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | grep -qw "minikube"; then
+        echo "Connecting Minikube to shared network: $NETWORK_NAME..."
+        docker network connect "$NETWORK_NAME" minikube 2>/dev/null || true
+    fi
+
+    echo "Syncing Minikube context into $KUBECONFIG..."
+    minikube update-context >/dev/null 2>&1 || true
+
+    echo "Ensuring dashboard addon is enabled..."
+    minikube addons enable dashboard >/dev/null 2>&1 || true
+
+    echo "Waiting for dashboard pods to become healthy (timeout: ${DASHBOARD_TIMEOUT_SEC}s)..."
+    local elapsed=0
+    until kubectl --kubeconfig="$KUBECONFIG" get deployment kubernetes-dashboard \
+        -n kubernetes-dashboard -o jsonpath='{.status.availableReplicas}' 2>/dev/null | grep -q "1"; do
+        if [ "$elapsed" -ge "$DASHBOARD_TIMEOUT_SEC" ]; then
+            echo ""
+            echo "Warning: Dashboard did not become ready within ${DASHBOARD_TIMEOUT_SEC}s. Continuing..."
+            break
+        fi
+        sleep 3
+        elapsed=$((elapsed + 3))
+        echo -n "."
+    done
+    echo ""
+
+    # Actively clear any stale proxy or port 8001 listener before binding
+    stop_proxy_8001
+
+    echo "Launching Kubernetes proxy on port 8001..."
+    nohup kubectl --kubeconfig="$KUBECONFIG" proxy --address='127.0.0.1' --port=8001 --accept-hosts='.*' \
+        > "$MINIKUBE_LOG_DIR/kubectl-proxy.log" 2>&1 &
+    local proxy_pid=$!
+    echo "$proxy_pid" > "$PROXY_PID_FILE"
+
+    sleep 1
+    if kill -0 "$proxy_pid" 2>/dev/null; then
+        echo "Kubernetes proxy running (PID: $proxy_pid) on 127.0.0.1:8001."
+        echo "Dashboard URL: http://127.0.0.1:8001/api/v1/namespaces/kubernetes-dashboard/services/http:kubernetes-dashboard:/proxy/"
+    else
+        echo "Error: kubectl proxy failed to stay running. See $MINIKUBE_LOG_DIR/kubectl-proxy.log" >&2
+        cat "$MINIKUBE_LOG_DIR/kubectl-proxy.log" >&2 || true
+        return 1
+    fi
+}
+
+# Ensure shared Docker network exists
+start_network
+
+# Handle arguments safely using an array
+if [ $# -eq 0 ]; then
+    TARGETS=("all")
+else
+    TARGETS=("$@")
+fi
+
+for arg in "${TARGETS[@]}"; do
+    case "$arg" in
+        floci)      start_floci ;;
+        gitlab)     start_gitlab ;;
+        jenkins)    start_jenkins ;;
+        vault)      start_vault ;;
+        prometheus) start_prometheus ;;
+        minikube)   start_minikube ;;
+        all)
+            start_floci
+            start_gitlab
+            start_jenkins
+            start_vault
+            start_prometheus
+            start_minikube
+            ;;
+        *)
+            echo "Invalid component option: $arg" >&2
+            echo "Usage: ./start_devops_servers.sh [all|floci|gitlab|jenkins|vault|prometheus|minikube]" >&2
+            exit 1
+            ;;
+    esac
+done
+
+echo ""
+echo "=== DevOps Lab Command Complete! ==="
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"

@@ -1,0 +1,9 @@
+MariaDB release "{{ .Release.Name }}" deployed in namespace "{{ .Release.Namespace }}".
+
+Service endpoint (from Pods in {{ .Release.Namespace }}):
+  Host: {{ .Values.service.name }}.{{ .Release.Namespace }}.svc.cluster.local
+  Port: {{ .Values.service.port }}
+  Database: {{ .Values.auth.database }}
+
+Check status:
+  kubectl -n {{ .Release.Namespace }} get sts,pods,pvc,svc

@@ -23,6 +23,11 @@
 hs_err_pid*
 replay_pid*
 
+# Environment / secrets (any directory)
 .env
 .venv
 memory.md
+
+# Windows/WSL alternate-data-stream copies (any directory)
+*:Zone.Identifier
+Zone.Identifier

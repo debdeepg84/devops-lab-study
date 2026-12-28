@@ -1,0 +1,27 @@
+image:
+  repository: mariadb
+  tag: "11.4"
+  pullPolicy: IfNotPresent
+
+service:
+  name: mysql
+  port: 3306
+
+auth:
+  database: service_db
+  username: svc_user
+  rootPassword: "change-me-root"
+  password: "change-me-svc"
+
+persistence:
+  enabled: true
+  size: 1Gi
+  storageClassName: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
