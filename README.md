@@ -6,6 +6,10 @@ A collection of hands-on DevOps practice labs covering Docker, Kubernetes (Minik
 
 - [minikube-lab](./minikube-lab) — Kubernetes lab using Minikube: namespace setup, Deployment, ClusterIP Service, and Ingress routing, with a command reference (`minikube-kubernetes.md`).
 - [helm-charts-lab](./helm-charts-lab) — Helm lab: a custom `mysql-lab` MariaDB chart (StatefulSet, Service, Secret) plus a runbook (`wsl2_devops_lab_helm_mariadb_runbook.md`).
+- [vault-demo](./vault-demo) — Vault CLI lab: install the Vault CLI on WSL2, verify connectivity to the running Vault container, and seed MariaDB credentials into Vault KV v2; runbook (`vault-demo/wsl2_devops_lab_vault_cli_secret_setup.md`), script `addCredsToVault.sh`.
+- [helm_eso_crd](./helm_eso_crd) — installs the External Secrets Operator CRDs and release into Minikube via Helm (`addESOCrdMinikube.sh`).
+- [external_secrets_minikube_lab](./external_secrets_minikube_lab) — SecretStore (Vault provider) and ExternalSecret manifests that sync Vault KV v2 data into a Kubernetes Secret in the `lab-local-dev` namespace; scripts `createMySqlSecretsFromVault.sh`, manifests `secretstore-vault.yaml`, `externalsecret-mysql.yaml`.
+- [vault-eso-minikube-lab.md](./vault-eso-minikube-lab.md) — end-to-end runbook for the Vault → ESO CRD → SecretStore → ExternalSecret flow.
 - [startup_scripts](./startup_scripts) — Startup and shutdown scripts for the full local lab stack.
 
 Planned (will be added as labs are practiced):
@@ -13,6 +17,16 @@ Planned (will be added as labs are practiced):
 - Docker labs
 - GitLab labs (CI/CD, runners, pipelines)
 - Kubernetes cluster labs (other cluster providers)
+
+## Vault → External Secrets Operator lab
+
+A concrete lab that spans Vault, the External Secrets Operator CRD, a SecretStore, and an ExternalSecret:
+
+1. Seed MariaDB credentials into Vault KV v2 (`vault-demo/addCredsToVault.sh`, using values from `.env`).
+2. Install the ESO CRDs and release into Minikube (`helm_eso_crd/addESOCrdMinikube.sh`).
+3. Create a `SecretStore` backed by Vault and an `ExternalSecret` that maps the Vault KV entries into a Kubernetes Secret in the `lab-local-dev` namespace (`external_secrets_minikube_lab/createMySqlSecretsFromVault.sh`).
+
+Full step-by-step instructions and troubleshooting: [vault-eso-minikube-lab.md](./vault-eso-minikube-lab.md).
 
 ## Lab setup (startup scripts)
 
@@ -22,7 +36,11 @@ The `startup_scripts` folder contains:
 
 - `start_devops_servers.sh` — starts the lab stack.
 - `stop_devops_servers.sh` — stops the lab stack.
-- `.env` (optional, not committed) — may provide `VAULT_ROOT_TOKEN`, which is required to start the Vault stack.
+
+`.env` lives at the repo root (one level above `startup_scripts/`). It is not committed; the start/stop scripts source it from there and exit if it is missing. Required values:
+
+- `VAULT_ROOT_TOKEN` — root token for the Vault dev server.
+- `MYSQL_ROOT_PW`, `MYSQL_SVC_PW`, `MYSQL_SVC_USER`, `MYSQL_DB_NAME` — MariaDB credentials used by the Vault/ESO lab.
 
 Usage:
 

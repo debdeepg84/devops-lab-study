@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Define path to the .env file (parallel to the script)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENV_FILE="${SCRIPT_DIR}/.env"
+PARENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ENV_FILE="$PARENT_DIR/.env"
 
 if [ -f "$ENV_FILE" ]; then
     set -a
@@ -11,7 +12,8 @@ if [ -f "$ENV_FILE" ]; then
     source "$ENV_FILE"
     set +a
 else
-    echo "Warning: .env file not found at $ENV_FILE. Falling back to defaults."
+    echo "Error: .env file not found at $ENV_FILE (required at the repo root)." >&2
+    exit 1
 fi
 
 NETWORK_NAME="${NETWORK_NAME:-devops-net}"
