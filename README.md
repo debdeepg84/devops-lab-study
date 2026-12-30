@@ -10,6 +10,7 @@ A collection of hands-on DevOps practice labs covering Docker, Kubernetes (Minik
 - [helm_eso_crd](./helm_eso_crd) — installs the External Secrets Operator CRDs and release into Minikube via Helm (`addESOCrdMinikube.sh`).
 - [external_secrets_minikube_lab](./external_secrets_minikube_lab) — SecretStore (Vault provider) and ExternalSecret manifests that sync Vault KV v2 data into a Kubernetes Secret in the `lab-local-dev` namespace; scripts `createMySqlSecretsFromVault.sh`, manifests `secretstore-vault.yaml`, `externalsecret-mysql.yaml`.
 - [vault-eso-minikube-lab.md](./vault-eso-minikube-lab.md) — end-to-end runbook for the Vault → ESO CRD → SecretStore → ExternalSecret flow.
+- [floci_storage_pv_lab](./floci_storage_pv_lab) — Persistent GCS storage lab: Minikube hostpath CSI (`csi-hostpath-sc`) PVC + sidecar pod syncing `probe.txt` into the `floci-gcp` GCS emulator, plus root-cause analysis of the `FLOCI_GCP_STORAGE_MODE=hybrid` fix; runbook (`devops_lab_floci_persistent_storage_csi_runbook.md`), scripts `applyFlociStorageLab.sh`, `flociStorageMinikubewireup.sh`, manifests `pvc-csi-staging.yaml`, `floci-sidecar-pod.yaml`, `flociStorageDemo.yaml`.
 - [startup_scripts](./startup_scripts) — Startup and shutdown scripts for the full local lab stack.
 
 Planned (will be added as labs are practiced):
@@ -42,6 +43,8 @@ The `startup_scripts` folder contains:
 - `VAULT_ROOT_TOKEN` — root token for the Vault dev server.
 - `MYSQL_ROOT_PW`, `MYSQL_SVC_PW`, `MYSQL_SVC_USER`, `MYSQL_DB_NAME` — MariaDB credentials used by the Vault/ESO lab.
 
+Optional Floci values (sensible defaults are built in): `FLOCI_GCP_PROJECT`, `FLOCI_GCP_HOSTNAME`, `FLOCI_GCP_BASE_URL`, `FLOCI_GCP_VERSION`, `FLOCI_DATA_DIR`, `FLOCI_GCP_STORAGE_MODE`, `FLOCI_GCP_STORAGE_PERSISTENT_PATH`, `RECREATE_FLOCI`. See the [floci_storage_pv_lab runbook](./floci_storage_pv_lab/devops_lab_floci_persistent_storage_csi_runbook.md) for details.
+
 Usage:
 
 ```bash
@@ -58,7 +61,7 @@ Usage:
 
 The start script brings up the entire stack, component by component:
 
-- `floci` — Floci GCP mock (`floci-gcp`) and Floci UI (`floci-gcp-ui`)
+- `floci` — Floci GCP mock (`floci-gcp`, persistent `hybrid` storage with `$HOME/floci/data` bind-mounted at `/app/data`) and Floci UI (`floci-gcp-ui`); set `RECREATE_FLOCI=true` to force-recreate both containers
 - `gitlab` — GitLab server (`gitlab`) and GitLab Runner (`gitlab-runner`)
 - `jenkins` — Jenkins (`jenkins`)
 - `vault` — HashiCorp Vault in dev mode (`vault`)

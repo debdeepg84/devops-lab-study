@@ -78,33 +78,52 @@ start_network() {
 }
 
 start_floci() {
+    local net_name="${NETWORK_NAME:-devops-net}"
+    local gcp_project="${FLOCI_GCP_PROJECT:-lab-local-project}"
+    local gcp_hostname="${FLOCI_GCP_HOSTNAME:-lab.local}"
+    local gcp_base_url="${FLOCI_GCP_BASE_URL:-http://lab.local:4588}"
+    local gcp_version="${FLOCI_GCP_VERSION:-latest}"
+    local data_dir="${FLOCI_DATA_DIR:-$HOME/floci/data}"
+    local recreate="${RECREATE_FLOCI:-false}"
+
     echo "--- Starting Floci Stack (Persistent) ---"
+    mkdir -p "$data_dir"
+
+    if [ "$recreate" = "true" ]; then
+        docker rm -f floci-gcp floci-gcp-ui >/dev/null 2>&1 || true
+    fi
 
     echo "Starting Floci GCP Mock..."
-    if docker inspect floci-gcp >/dev/null 2>&1; then
+    if docker container inspect floci-gcp >/dev/null 2>&1; then
         docker start floci-gcp >/dev/null
     else
         docker run -d \
           --name floci-gcp \
-          --net "$NETWORK_NAME" \
+          --restart unless-stopped \
+          --network "$net_name" \
+          --add-host="lab.local:127.0.0.1" \
           -p 4588:4588 \
-          -v /var/run/docker.sock:/var/run/docker.sock \
-          -v "$HOME/floci/data:/app/data" \
-          -e FLOCI_GCP_HOSTNAME=lab.local \
-          -e FLOCI_GCP_BASE_URL=http://lab.local:4588 \
-          floci/floci-gcp:latest >/dev/null
+          -v "${data_dir}:/app/data" \
+          -e "FLOCI_GCP_PROJECT=${gcp_project}" \
+          -e "FLOCI_GCP_HOSTNAME=${gcp_hostname}" \
+          -e "FLOCI_GCP_BASE_URL=${gcp_base_url}" \
+          -e "FLOCI_GCP_STORAGE_MODE=hybrid" \
+          -e "FLOCI_GCP_STORAGE_PERSISTENT_PATH=/app/data" \
+          "floci/floci-gcp:${gcp_version}" >/dev/null
     fi
 
     echo "Starting Floci UI (Port 4500)..."
-    if docker inspect floci-gcp-ui >/dev/null 2>&1; then
+    if docker container inspect floci-gcp-ui >/dev/null 2>&1; then
         docker start floci-gcp-ui >/dev/null
     else
         docker run -d \
           --name floci-gcp-ui \
-          --net "$NETWORK_NAME" \
+          --restart unless-stopped \
+          --network "$net_name" \
+          --add-host="lab.local:127.0.0.1" \
           -p 4500:4500 \
-          -v /var/run/docker.sock:/var/run/docker.sock \
-          -e FLOCI_GCP_ENDPOINT=http://floci-gcp:4588 \
+          -e "FLOCI_GCP_ENDPOINT=http://floci-gcp:4588" \
+          -e "FLOCI_GCP_PROJECT=${gcp_project}" \
           floci/floci-ui:latest >/dev/null
     fi
 }

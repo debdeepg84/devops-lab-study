@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: floci-storage-demo-1
+  namespace: lab-local-dev
+spec:
+  containers:
+    - name: demo-worker
+      image: alpine:3.20
+      command:
+        - sh
+        - -c
+        - |
+          while true; do
+            printf 'hello from worker at %s\n' "$(date -u +%FT%TZ)" > /staging/note.txt.tmp
+            mv /staging/note.txt.tmp /staging/note.txt
+            sleep 15
+          done
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "64Mi"
+        limits:
+          cpu: "200m"
+          memory: "128Mi"
+      volumeMounts:
+        - name: staging
+          mountPath: /staging
+
+    - name: floci-sync-sidecar-1
+      image: curlimages/curl:8.10.1
+      env:
+        - name: FLOCI_URL
+          value: "http://172.18.0.7:4588"
+        - name: GCP_PROJECT
+          value: "lab-local-project"
+        - name: BUCKET_NAME
+          value: "lab-local-dev-objects"
+      command:
+        - sh
+        - -c
+        - |
+          while true; do
+            curl -sf -X POST "${FLOCI_URL}/storage/v1/b?project=${GCP_PROJECT}" \
+              -H "Content-Type: application/json" \
+              -d "{\"name\":\"${BUCKET_NAME}\"}" >/dev/null || true
+            if [ -f /staging/note.txt ]; then
+              curl -sf -X POST --data-binary @/staging/note.txt \
+                -H "Content-Type: text/plain" \
+                "${FLOCI_URL}/upload/storage/v1/b/${BUCKET_NAME}/o?uploadType=media&name=note.txt" >/dev/null || true
+            fi
+            sleep 15
+          done
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "64Mi"
+        limits:
+          cpu: "200m"
+          memory: "128Mi"
+      volumeMounts:
+        - name: staging
+          mountPath: /staging
+
+  volumes:
+    - name: staging
+      emptyDir: {}

@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: floci-storage-demo
+  namespace: lab-local-dev
+spec:
+  containers:
+    - name: app-worker
+      image: busybox:1.36
+      command:
+        - /bin/sh
+        - -c
+        - |
+          mkdir -p /data/bucket /data/staging
+          echo "hello from lab-local-dev at $(date -u)" > /data/bucket/probe.txt
+          echo "staging note" > /data/staging/scratch.txt
+          sleep 3600
+      volumeMounts:
+        - name: bucket-shared
+          mountPath: /data/bucket
+        - name: csi-staging
+          mountPath: /data/staging
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+    - name: floci-sync-sidecar
+      image: curlimages/curl:8.11.1
+      env:
+        - name: FLOCI_ENDPOINT
+          value: "http://172.18.0.7:4588"
+        - name: BUCKET_NAME
+          value: "lab-local-dev-objects"
+      command:
+        - /bin/sh
+        - -c
+        - |
+          mkdir -p /data/bucket
+          while true; do
+            if [ -f /data/bucket/probe.txt ]; then
+              curl -sf -X POST \
+                -H "Content-Type: application/octet-stream" \
+                --data-binary @/data/bucket/probe.txt \
+                "${FLOCI_ENDPOINT}/upload/storage/v1/b/${BUCKET_NAME}/o?uploadType=media&name=probe.txt" || true
+            fi
+            sleep 15
+          done
+      volumeMounts:
+        - name: bucket-shared
+          mountPath: /data/bucket
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 200m
+          memory: 128Mi
+  volumes:
+    - name: bucket-shared
+      emptyDir: {}
+    - name: csi-staging
+      persistentVolumeClaim:
+        claimName: floci-csi-staging-pvc
