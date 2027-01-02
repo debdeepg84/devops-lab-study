@@ -46,7 +46,7 @@ stop_proxy_8001() {
     elif command -v ss >/dev/null 2>&1; then
         stale_pids="$(ss -tlnp 2>/dev/null | grep -E '[:.]8001\b' | grep -oE 'pid=[0-9]+' | cut -d= -f2 || true)"
     fi
-    stale_pids="${stale_pids} $(pgrep -f 'kubectl.*proxy.*8001' 2>/dev/null || true)"
+    stale_pids="${stale_pids} $(pgrep -f '[k]ubectl.*proxy.*8001' 2>/dev/null || true)"
 
     for pid in $(echo "$stale_pids" | tr ' ' '\n' | sort -u); do
         if [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "$PPID" ] && kill -0 "$pid" 2>/dev/null; then
@@ -67,22 +67,22 @@ if command -v docker >/dev/null 2>&1 && docker inspect minikube >/dev/null 2>&1;
     docker network disconnect "$NETWORK_NAME" minikube >/dev/null 2>&1 || true
 fi
 
-# 4. Gracefully stop Minikube cluster using exported KUBECONFIG
-if command -v minikube >/dev/null 2>&1 && [ -s "$KUBE_CFG" ]; then
-    export KUBECONFIG="$KUBE_CFG"
-    if minikube status >/dev/null 2>&1; then
+# 4. Gracefully stop Minikube cluster even if KUBE_CFG is empty
+if command -v minikube >/dev/null 2>&1; then
+    [ -s "$KUBE_CFG" ] && export KUBECONFIG="$KUBE_CFG"
+    if minikube status >/dev/null 2>&1 || [ "$(docker inspect -f '{{.State.Running}}' minikube 2>/dev/null)" = "true" ]; then
         echo "Stopping Minikube cluster cleanly..."
         minikube stop >/dev/null 2>&1 || true
     fi
 fi
 
-# 5. Stop known lab containers by exact container name
+# 5. Stop known lab containers (gitlab-runner before gitlab; tolerate individual stop failures)
 containers=(
-    "prometheus"
-    "vault"
-    "jenkins"
-    "gitlab"
     "gitlab-runner"
+    "gitlab"
+    "jenkins"
+    "vault"
+    "prometheus"
     "floci-gcp"
     "floci-gcp-ui"
     "minikube"
@@ -93,7 +93,7 @@ if command -v docker >/dev/null 2>&1; then
         if docker ps -a --format '{{.Names}}' | grep -qx "${container}"; then
             if [ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" = "true" ]; then
                 echo "Stopping container: ${container}..."
-                docker stop "${container}" >/dev/null 2>&1
+                docker stop "${container}" >/dev/null 2>&1 || echo "Warning: could not cleanly stop ${container}" >&2
             fi
         fi
     done
@@ -101,4 +101,3 @@ fi
 
 echo "=== Lab Environment Stopped Successfully! ==="
 echo "Network '$NETWORK_NAME', kubeconfig '$KUBE_CFG', and all data volumes remain intact."
-

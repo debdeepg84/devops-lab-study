@@ -20,18 +20,26 @@ if [ -z "${VAULT_ROOT_TOKEN:-}" ]; then
     exit 1
 fi
 
+: "${MYSQL_ROOT_PW:?MYSQL_ROOT_PW must be set in $ENV_FILE}"
+: "${MYSQL_SVC_PW:?MYSQL_SVC_PW must be set in $ENV_FILE}"
+: "${MYSQL_SVC_USER:?MYSQL_SVC_USER must be set in $ENV_FILE}"
+: "${MYSQL_DB_NAME:?MYSQL_DB_NAME must be set in $ENV_FILE}"
 
-export VAULT_ADDR="http://lab.local:8200"
+export VAULT_ADDR="${VAULT_ADDR:-http://lab.local:8200}"
+export VAULT_TOKEN="$VAULT_ROOT_TOKEN"
 
-# Enable KV v2 secrets engine if not already enabled
-vault secrets enable -path=secret kv-v2 2>/dev/null || true
+# Fail early if Vault is sealed or unreachable
+vault status >/dev/null
 
-# Store MariaDB root and service credentials at a dedicated lab path
+# Enable KV v2 at 'secret' if not already mounted
+if ! vault secrets list -format=json | grep -q '"secret/"'; then
+    vault secrets enable -path=secret kv-v2
+fi
+
 vault kv put secret/lab-local-dev/mysql \
   root_password="${MYSQL_ROOT_PW}" \
   svc_password="${MYSQL_SVC_PW}" \
-  username="${MYSQL_SVC_USER}"\
+  username="${MYSQL_SVC_USER}" \
   database="${MYSQL_DB_NAME}"
 
-# Verify read back
 vault kv get secret/lab-local-dev/mysql

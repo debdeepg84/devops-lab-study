@@ -32,7 +32,7 @@ mkdir -p \
     "$HOME/gitlab-runner/config" \
     "$HOME/jenkins/data" \
     "$HOME/prometheus/data" "$HOME/prometheus/config" \
-    "$HOME/vault/data" \
+    "$HOME/vault/data" "$HOME/vault/config" \
     "$MINIKUBE_LOG_DIR" \
     "$HOME/minikube"
 
@@ -83,14 +83,24 @@ start_floci() {
     local gcp_hostname="${FLOCI_GCP_HOSTNAME:-lab.local}"
     local gcp_base_url="${FLOCI_GCP_BASE_URL:-http://lab.local:4588}"
     local gcp_version="${FLOCI_GCP_VERSION:-latest}"
+    local storage_mode="${FLOCI_GCP_STORAGE_MODE:-hybrid}"
+    local persistent_path="${FLOCI_GCP_STORAGE_PERSISTENT_PATH:-/app/data}"
     local data_dir="${FLOCI_DATA_DIR:-$HOME/floci/data}"
     local recreate="${RECREATE_FLOCI:-false}"
 
-    echo "--- Starting Floci Stack (Persistent) ---"
+    echo "--- Starting Floci Stack (Persistent: ${storage_mode}) ---"
     mkdir -p "$data_dir"
 
     if [ "$recreate" = "true" ]; then
         docker rm -f floci-gcp floci-gcp-ui >/dev/null 2>&1 || true
+    elif docker container inspect floci-gcp >/dev/null 2>&1; then
+        local current_mode
+        current_mode="$(docker inspect floci-gcp --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | awk -F= '/^FLOCI_GCP_STORAGE_MODE=/{print $2}')"
+        if [ "$current_mode" != "$storage_mode" ]; then
+            echo "Recreating floci-gcp: storage mode '${current_mode:-unset}' -> '${storage_mode}'"
+            docker rm -f floci-gcp >/dev/null 2>&1 || true
+        fi
     fi
 
     echo "Starting Floci GCP Mock..."
@@ -103,12 +113,12 @@ start_floci() {
           --network "$net_name" \
           --add-host="lab.local:127.0.0.1" \
           -p 4588:4588 \
-          -v "${data_dir}:/app/data" \
+          -v "${data_dir}:${persistent_path}" \
           -e "FLOCI_GCP_PROJECT=${gcp_project}" \
           -e "FLOCI_GCP_HOSTNAME=${gcp_hostname}" \
           -e "FLOCI_GCP_BASE_URL=${gcp_base_url}" \
-          -e "FLOCI_GCP_STORAGE_MODE=hybrid" \
-          -e "FLOCI_GCP_STORAGE_PERSISTENT_PATH=/app/data" \
+          -e "FLOCI_GCP_STORAGE_MODE=${storage_mode}" \
+          -e "FLOCI_GCP_STORAGE_PERSISTENT_PATH=${persistent_path}" \
           "floci/floci-gcp:${gcp_version}" >/dev/null
     fi
 
@@ -180,26 +190,62 @@ start_jenkins() {
 }
 
 start_vault() {
-    echo "--- Starting Vault Stack ---"
-    if [ -z "${VAULT_ROOT_TOKEN:-}" ]; then
-        echo "Error: VAULT_ROOT_TOKEN is not defined in $ENV_FILE!" >&2
-        exit 1
+    echo "--- Starting Vault Stack (Persistent File Backend) ---"
+    local vault_data_dir="${VAULT_DATA_DIR:-$HOME/vault/data}"
+    local vault_config_dir="${VAULT_CONFIG_DIR:-$HOME/vault/config}"
+    local vault_hcl="${vault_config_dir}/vault.hcl"
+    local recreate_vault="${RECREATE_VAULT:-false}"
+
+    mkdir -p "$vault_data_dir" "$vault_config_dir"
+
+    if [ ! -f "$vault_hcl" ]; then
+        cat <<'EOF' > "$vault_hcl"
+storage "file" {
+  path = "/vault/file"
+}
+
+listener "tcp" {
+  address     = "0.0.0.0:8200"
+  tls_disable = 1
+}
+
+disable_mlock = true
+ui = true
+EOF
     fi
 
-    echo "Starting HashiCorp Vault (Port 8200 in dev mode)..."
-    if docker inspect vault >/dev/null 2>&1; then
-        docker start vault >/dev/null
+    if [ "$recreate_vault" = "true" ]; then
+        docker rm -f vault >/dev/null 2>&1 || true
+    fi
+
+    if docker ps -a --format '{{.Names}}' | grep -qx "vault"; then
+        if [ "$(docker inspect -f '{{.State.Running}}' vault 2>/dev/null)" = "true" ]; then
+            echo "Vault container is already running."
+        else
+            echo "Starting existing Vault container..."
+            docker start vault >/dev/null
+        fi
     else
+        echo "Creating HashiCorp Vault container (Port 8200, persistent storage)..."
         docker run -d \
           --name vault \
           --net "$NETWORK_NAME" \
           --restart always \
           -p 8200:8200 \
-          -e "VAULT_DEV_ROOT_TOKEN_ID=$VAULT_ROOT_TOKEN" \
-          -e "VAULT_DEV_LISTEN_ADDRESS=0.0.0.0:8200" \
-          -v "$HOME/vault/data:/vault/file" \
-          hashicorp/vault:latest >/dev/null
+          -v "${vault_data_dir}:/vault/file" \
+          -v "${vault_config_dir}:/vault/config" \
+          -e "SKIP_SETCAP=1" \
+          "${VAULT_IMAGE:-hashicorp/vault:latest}" server -config=/vault/config/vault.hcl >/dev/null
     fi
+
+    echo "Checking Vault status at http://127.0.0.1:8200 ..."
+    for _ in $(seq 1 20); do
+        if curl -sf "http://127.0.0.1:8200/v1/sys/health" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+    echo "Run 'VAULT_ADDR=http://127.0.0.1:8200 vault status' to check init/seal state."
 }
 
 start_prometheus() {
@@ -218,9 +264,9 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: 'prometheus'
+- job_name: 'prometheus'
     static_configs:
-      - targets: ['localhost:9090']
+- targets: ['localhost:9090']
 EOF
     fi
 
@@ -262,6 +308,11 @@ start_minikube() {
     fi
 
     export KUBECONFIG="$KUBE_CFG"
+    mkdir -p "$(dirname "$KUBECONFIG")" "$MINIKUBE_LOG_DIR"
+
+    local minikube_data_dir="${MINIKUBE_DATA_DIR:-$HOME/minikube/data}"
+    local mount_spec="${minikube_data_dir}:/mnt/host-data"
+    mkdir -p "$minikube_data_dir"
 
     # Preserve existing isolated kubeconfig if non-empty; bootstrap only if missing/empty
     if [ ! -s "$KUBECONFIG" ]; then
@@ -283,12 +334,12 @@ start_minikube() {
             echo "Minikube cluster and container are already running."
         else
             echo "Resuming existing Minikube cluster (preserving cluster state, secrets, and PVCs)..."
-            minikube start > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
+            minikube start --mount --mount-string="$mount_spec" > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
             echo "Minikube control-plane resumed!"
         fi
     else
         echo "No existing Minikube cluster found. Creating initial cluster..."
-        minikube start --driver=docker > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
+        minikube start --driver=docker --mount --mount-string="$mount_spec" > "$MINIKUBE_LOG_DIR/minikube-start.log" 2>&1
         echo "Minikube cluster created!"
     fi
 
